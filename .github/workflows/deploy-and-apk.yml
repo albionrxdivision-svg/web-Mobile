@@ -2,7 +2,8 @@ name: Deploy Website & Build Mobile APK
 
 on:
   push:
-    branches: [main, master]
+    branches-ignore:
+      - gh-pages
   workflow_dispatch:
 
 permissions:
@@ -64,34 +65,66 @@ jobs:
           name: website-dist
           path: dist/
 
-      - name: Configure GitHub Pages
+      - name: Detect GitHub Pages mode
+        id: detect_pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PAGES_JSON=$(gh api "/repos/${{ github.repository }}/pages" 2>/dev/null || echo "")
+          BUILD_TYPE=$(printf '%s' "$PAGES_JSON" | node -e "const fs=require('fs');const s=fs.readFileSync(0,'utf8').trim();try{console.log(JSON.parse(s).build_type||'')}catch{console.log('')}")
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: Configure GitHub Pages (Actions mode)
         id: pages
+        if: steps.detect_pages.outputs.build_type == 'workflow'
         continue-on-error: true
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
-        if: steps.pages.outcome == 'success'
+        if: steps.detect_pages.outputs.build_type == 'workflow' && steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
-      - name: Deploy to GitHub Pages
+      - name: Deploy to GitHub Pages (Actions mode)
         id: deployment
-        if: steps.pages.outcome == 'success'
+        if: steps.detect_pages.outputs.build_type == 'workflow' && steps.pages.outcome == 'success'
         uses: actions/deploy-pages@v4
 
-      - name: Fallback deploy to gh-pages branch
-        if: steps.pages.outcome != 'success'
+      - name: Deploy to gh-pages branch
+        if: steps.detect_pages.outputs.build_type != 'workflow' || steps.pages.outcome != 'success'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./dist
           publish_branch: gh-pages
 
-      - name: Write Website URL summary
+      - name: Ensure GitHub Pages points to gh-pages branch
+        if: steps.detect_pages.outputs.build_type != 'workflow' || steps.pages.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [ -z "${{ steps.detect_pages.outputs.build_type }}" ]; then
+            gh api -X POST "/repos/${{ github.repository }}/pages" -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null 2>&1 || true
+          else
+            gh api -X PUT "/repos/${{ github.repository }}/pages" -f "build_type=legacy" -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null 2>&1 || true
+          fi
+
+      - name: Write Website URL summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PAGES_URL=$(gh api "/repos/${{ github.repository }}/pages" --jq '.html_url' 2>/dev/null || echo "")
+          FINAL_URL="${{ steps.deployment.outputs.page_url }}"
+          if [ -z "$FINAL_URL" ]; then
+            FINAL_URL="${PAGES_URL:-${{ steps.base_path.outputs.url }}}"
+          fi
           echo "### Website Link" >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ steps.deployment.outputs.page_url || steps.base_path.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "$FINAL_URL" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$PAGES_URL" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "If GitHub Pages shows 404 on first setup, open: https://github.com/${{ github.repository }}/settings/pages and select Branch: gh-pages (/root) -> Save." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   build-android-apk:
     name: Build Mobile APK (Android)
@@ -112,9 +145,17 @@ jobs:
           java-version: '21'
 
       - name: Setup Android SDK & licenses
-        uses: android-actions/setup-android@v3
-        with:
-          sdk-components: 'platform-tools,platforms;android-36,build-tools;36.0.0'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps

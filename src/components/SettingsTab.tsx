@@ -110,6 +110,7 @@ interface SettingsTabProps {
   onUpdateVoicePrefs: (next: VoiceCallCenterPrefs) => void;
   onGoogleSignIn: () => Promise<void>;
   onGoogleRefresh: () => void;
+  onPushLocalToCloud: () => Promise<number>;
   onGoogleSignOut: () => Promise<void>;
   onImportBackupJson: (file: File) => Promise<void>;
   onExportBackupJson: () => void;
@@ -145,6 +146,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onUpdateVoicePrefs,
   onGoogleSignIn,
   onGoogleRefresh,
+  onPushLocalToCloud,
   onGoogleSignOut,
   onImportBackupJson,
   onExportBackupJson,
@@ -216,6 +218,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const [pinInput, setPinInput] = useState('');
   const [pinSavedNotice, setPinSavedNotice] = useState('');
+  const [cloudSyncNotice, setCloudSyncNotice] = useState('');
 
   const salesMembers = useMemo(
     () =>
@@ -1618,11 +1621,33 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <>
                   <button
                     type="button"
-                    onClick={onGoogleRefresh}
-                    className="inline-flex items-center gap-2 rounded-lg border border-[#243B5E] bg-[#091322] px-4 py-2 text-xs font-medium text-[#F8FBFF] hover:bg-[#13243C] min-h-[42px] cursor-pointer"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setCloudSyncNotice('');
+                      onGoogleRefresh();
+                      setCloudSyncNotice('Cloud listeners refreshed from mobile database.');
+                      setTimeout(() => setCloudSyncNotice(''), 2500);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#243B5E] bg-[#091322] px-4 py-2 text-xs font-medium text-[#F8FBFF] hover:bg-[#13243C] disabled:opacity-60 min-h-[42px] cursor-pointer"
                   >
                     <RefreshCw className="h-4 w-4 text-[#00D4FF]" />
                     <span>Sync Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={async () => {
+                      setCloudSyncNotice('');
+                      const count = await onPushLocalToCloud();
+                      if (count > 0) {
+                        setCloudSyncNotice(`Uploaded ${count} local record(s) to Google Cloud.`);
+                        setTimeout(() => setCloudSyncNotice(''), 3000);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#243B5E] bg-[#091322] px-4 py-2 text-xs font-medium text-[#34F59B] hover:bg-[#13243C] disabled:opacity-60 min-h-[42px] cursor-pointer"
+                  >
+                    <Upload className="h-4 w-4" />
+                    <span>{cloudBusy ? 'Syncing...' : 'Push Local to Cloud'}</span>
                   </button>
                   <button
                     type="button"
@@ -1634,6 +1659,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </>
               )}
             </div>
+            {cloudSyncNotice && (
+              <p className="mt-3 text-xs font-medium text-[#34F59B]">{cloudSyncNotice}</p>
+            )}
             {cloudError && <AuthorizedDomainAlert error={cloudError} className="mt-3" />}
           </section>
         );

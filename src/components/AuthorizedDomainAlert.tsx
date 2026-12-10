@@ -17,7 +17,15 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
 
   if (!error) return null;
 
-  const isUnauthorizedDomain = error.toLowerCase().includes('authorized domains');
+  const lower = error.toLowerCase();
+  const isUnauthorizedDomain =
+    lower.includes('authorized domains') || lower.includes('unauthorized-domain');
+  const needsNewTab =
+    lower.includes('new browser tab') ||
+    lower.includes('new tab') ||
+    lower.includes('popup') ||
+    lower.includes('chrome');
+
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
   const companionHost = currentHost.startsWith('ais-dev-')
     ? currentHost.replace(/^ais-dev-/, 'ais-pre-')
@@ -25,7 +33,9 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
       ? currentHost.replace(/^ais-pre-/, 'ais-dev-')
       : '';
 
-  const hostsToAuthorize = [currentHost, companionHost].filter(Boolean);
+  const hostsToAuthorize = Array.from(
+    new Set([currentHost, companionHost, 'netaichandroroy-droid.github.io'].filter(Boolean))
+  );
 
   const handleCopyHost = (host: string) => {
     navigator.clipboard?.writeText(host).catch(() => {});
@@ -41,6 +51,10 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
 
       {isUnauthorizedDomain && (
         <div className="space-y-2 border-t border-[#FB7185]/25 pt-2.5">
+          <p className="text-[11px] text-[#F8FBFF]/85">
+            Copy these domain(s) and add them under{' '}
+            <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>:
+          </p>
           {hostsToAuthorize.map((host) => (
             <div
               key={host}
@@ -75,6 +89,20 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
           >
             <ExternalLink className="h-3.5 w-3.5" />
             <span>Open Firebase Authorized Domains</span>
+          </a>
+        </div>
+      )}
+
+      {!isUnauthorizedDomain && needsNewTab && typeof window !== 'undefined' && (
+        <div className="border-t border-[#FB7185]/25 pt-2">
+          <a
+            href={window.location.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#00D4FF] px-3 py-1.5 text-[11px] font-semibold text-[#061325] hover:bg-[#38E1FF]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>Open Website in New Browser Tab</span>
           </a>
         </div>
       )}

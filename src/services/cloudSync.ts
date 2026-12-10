@@ -4,6 +4,7 @@ import {
   GoogleAuthProvider,
   User,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -26,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import {
   AccountType,
+  DepotAppState,
   HisabTransaction,
   Member,
   MemberTakaJoma,
@@ -75,6 +77,7 @@ function ensureFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
       cachedDb = initializeFirestore(
         cachedApp,
         {
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
@@ -144,10 +147,39 @@ export function subscribeAuthUser(callback: (user: User | null) => void): () => 
   return onAuthStateChanged(auth, callback);
 }
 
+export async function consumeGoogleRedirectResult(): Promise<{
+  user: User | null;
+  error?: unknown;
+}> {
+  const { auth } = ensureFirebase();
+  try {
+    const res = await getRedirectResult(auth);
+    return { user: res?.user || null };
+  } catch (err: unknown) {
+    return { user: null, error: err };
+  }
+}
+
+function isEmbeddedWebView(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.location.hostname === 'appassets.local') return true;
+  if (window.location.hostname === 'localhost' && !window.location.port) return true;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  return /\bwv\b/i.test(ua);
+}
+
+function isInsideIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export async function signInWithGoogleCloud(): Promise<User | null> {
-  if (typeof window !== 'undefined' && window.location.hostname === 'appassets.local') {
+  if (isEmbeddedWebView()) {
     throw new Error(
-      'Built-in Android Portal receives live data directly from the mobile app. Switch to Live mode or open the website in Chrome for direct Google Cloud Sync.'
+      'Google Sign-In is blocked inside embedded Android WebView. Open the website in Chrome browser to connect live Google Cloud Sync, or use JSON Backup.'
     );
   }
   const { auth } = ensureFirebase();
@@ -157,11 +189,35 @@ export async function signInWithGoogleCloud(): Promise<User | null> {
     const res = await signInWithPopup(auth, provider);
     return res.user;
   } catch (err: unknown) {
-    const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
-    if (code === 'auth/popup-blocked' || code === 'auth/cancelled-popup-request') {
+    const code =
+      typeof err === 'object' && err && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+
+    if (code === 'auth/popup-blocked') {
+      if (isInsideIframe()) {
+        throw new Error(
+          'Sign-in popup was blocked inside this embedded frame. Please allow popups or open this website in a new browser tab to sign in with Google.'
+        );
+      }
       await signInWithRedirect(auth, provider);
       return null;
     }
+
+    if (code === 'auth/cancelled-popup-request') {
+      throw new Error('Previous Google Sign-In popup was cancelled. Please click Sign in with Google once.');
+    }
+
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Google Sign-In window was closed before finishing. Please try again.');
+    }
+
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      throw new Error(
+        'This browser context does not support Google OAuth popups. Please open the website in a standard browser tab (Chrome/Safari).'
+      );
+    }
+
     throw err;
   }
 }
@@ -169,6 +225,67 @@ export async function signInWithGoogleCloud(): Promise<User | null> {
 export async function signOutGoogleCloud(): Promise<void> {
   const { auth } = ensureFirebase();
   await signOut(auth);
+}
+
+export async function pushAllLocalStateToCloud(
+  uid: string,
+  state: DepotAppState
+): Promise<number> {
+  let syncedCount = 0;
+
+  for (const m of state.members) {
+    try {
+      await writeCloudMember(uid, m);
+      syncedCount++;
+    } catch {
+      // Skip invalid local record without stopping full sync
+    }
+  }
+
+  for (const tx of state.transactions) {
+    try {
+      await writeCloudTransaction(uid, tx);
+      syncedCount++;
+    } catch {
+      // Skip invalid local record
+    }
+  }
+
+  for (const dep of state.memberTakaJoma) {
+    try {
+      await writeCloudTakaJoma(uid, dep);
+      syncedCount++;
+    } catch {
+      // Skip invalid local record
+    }
+  }
+
+  for (const rec of state.monthlySales) {
+    try {
+      await writeCloudMonthlySales(uid, rec);
+      syncedCount++;
+    } catch {
+      // Skip invalid local record
+    }
+  }
+
+  try {
+    await writeCloudOnlinePaymentConfig(uid, state.onlinePaymentConfig);
+    syncedCount++;
+  } catch {
+    // Non-fatal
+  }
+
+  if (state.memberAppDownloadUrl) {
+    try {
+      await writeCloudMemberAppLink(uid, state.memberAppDownloadUrl);
+      syncedCount++;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return syncedCount;
 }
 
 export interface AppConfigCloudDoc {

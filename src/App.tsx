@@ -25,11 +25,13 @@ import {
 } from './data/bankDirectory';
 import {
   attachDepotCloudListeners,
+  consumeGoogleRedirectResult,
   deleteCloudMember,
   deleteCloudMonthlySales,
   deleteCloudTakaJoma,
   deleteCloudTransaction,
   extractCloudErrorMessage,
+  pushAllLocalStateToCloud,
   signInWithGoogleCloud,
   signOutGoogleCloud,
   subscribeAuthUser,
@@ -334,17 +336,47 @@ export default function App() {
 
   // Firebase Auth & Firestore Live Sync
   useEffect(() => {
+    let active = true;
     const unsubAuth = subscribeAuthUser((user) => {
+      if (!active) return;
       setCloudUser(user);
+      if (user) setCloudError('');
     });
-    return () => unsubAuth();
+
+    void consumeGoogleRedirectResult().then(({ user, error }) => {
+      if (!active) return;
+      if (user) {
+        setCloudUser(user);
+        setCloudError('');
+      } else if (error) {
+        const firebaseErr = error as { code?: string; message?: string };
+        if (firebaseErr?.code === 'auth/unauthorized-domain') {
+          setCloudError(
+            `Add "${window.location.hostname}" under Firebase Console -> Authentication -> Authorized domains to enable live Google Cloud Sync on this host, or use JSON Backup Import below.`
+          );
+        } else {
+          setCloudError(
+            firebaseErr?.message || 'Google Sign-In redirect failed. Please try again.'
+          );
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+    };
   }, []);
 
   useEffect(() => {
     if (!cloudUser) return;
     const detach = attachDepotCloudListeners(cloudUser.uid, {
-      onTransactions: (transactions) => persistState((prev) => ({ ...prev, transactions })),
-      onMembers: (members) =>
+      onTransactions: (transactions) => {
+        setCloudError('');
+        persistState((prev) => ({ ...prev, transactions }));
+      },
+      onMembers: (members) => {
+        setCloudError('');
         persistState((prev) => {
           const existingById = new Map(prev.members.map((m) => [m.id, m]));
           const existingByCode = new Map(
@@ -369,9 +401,16 @@ export default function App() {
             };
           });
           return { ...prev, members: mergedMembers };
-        }),
-      onTakaJoma: (memberTakaJoma) => persistState((prev) => ({ ...prev, memberTakaJoma })),
-      onMonthlySales: (monthlySales) => persistState((prev) => ({ ...prev, monthlySales })),
+        });
+      },
+      onTakaJoma: (memberTakaJoma) => {
+        setCloudError('');
+        persistState((prev) => ({ ...prev, memberTakaJoma }));
+      },
+      onMonthlySales: (monthlySales) => {
+        setCloudError('');
+        persistState((prev) => ({ ...prev, monthlySales }));
+      },
       onAppConfig: (docs) => {
         const authDoc = docs.find((d) => d.id === 'admin_auth');
         const linkDoc = docs.find((d) => d.id === 'member_app_link');
@@ -760,12 +799,19 @@ export default function App() {
     setCloudError('');
     setCloudBusy(true);
     try {
-      await signInWithGoogleCloud();
+      const user = await signInWithGoogleCloud();
+      if (user) {
+        setCloudUser(user);
+      }
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
       if (firebaseErr?.code === 'auth/unauthorized-domain') {
         setCloudError(
           `Add "${window.location.hostname}" under Firebase Console -> Authentication -> Authorized domains to enable live Google Cloud Sync on this host, or use JSON Backup Import below.`
+        );
+      } else if (firebaseErr?.code === 'auth/network-request-failed') {
+        setCloudError(
+          'Network connection failed while contacting Google Sign-In. Check your internet and try again.'
         );
       } else {
         setCloudError(
@@ -777,9 +823,26 @@ export default function App() {
     }
   };
 
+  const handlePushLocalToCloud = async (): Promise<number> => {
+    if (!cloudUser) return 0;
+    setCloudError('');
+    setCloudBusy(true);
+    try {
+      const count = await pushAllLocalStateToCloud(cloudUser.uid, appState);
+      setCloudRefreshNonce((n) => n + 1);
+      return count;
+    } catch (err) {
+      setCloudError(extractCloudErrorMessage(err, 'Failed to push local data to Google Cloud.'));
+      return 0;
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
   const handleGoogleSignOut = async () => {
     await signOutGoogleCloud();
     setCloudUser(null);
+    setCloudError('');
   };
 
   const handleImportBackupJson = async (file: File) => {
@@ -1245,6 +1308,7 @@ export default function App() {
               onUpdateVoicePrefs={handleUpdateVoicePrefs}
               onGoogleSignIn={handleGoogleSignIn}
               onGoogleRefresh={() => setCloudRefreshNonce((n) => n + 1)}
+              onPushLocalToCloud={handlePushLocalToCloud}
               onGoogleSignOut={handleGoogleSignOut}
               onImportBackupJson={handleImportBackupJson}
               onExportBackupJson={handleExportBackupJson}
