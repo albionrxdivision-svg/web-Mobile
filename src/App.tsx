@@ -7,6 +7,7 @@ import {
 import { User } from 'firebase/auth';
 import { AccountsTab } from './components/AccountsTab';
 import { AppLoginScreen } from './components/AppLoginScreen';
+import { AuthorizedDomainAlert } from './components/AuthorizedDomainAlert';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { LedgerTab } from './components/LedgerTab';
 import { MemberPortalApp } from './components/MemberPortalApp';
@@ -32,7 +33,9 @@ import {
   deleteCloudTransaction,
   extractCloudErrorMessage,
   pushAllLocalStateToCloud,
+  setupCapacitorGoogleAuthListener,
   signInWithGoogleCloud,
+  signInWithGoogleForApkBridge,
   signOutGoogleCloud,
   subscribeAuthUser,
   updateCloudTakaJomaStatus,
@@ -200,6 +203,11 @@ export default function App() {
   const [cloudError, setCloudError] = useState<string>('');
   const [cloudBusy, setCloudBusy] = useState<boolean>(false);
   const [cloudRefreshNonce, setCloudRefreshNonce] = useState<number>(0);
+  const [apkBridgeReturnUrl, setApkBridgeReturnUrl] = useState<string>('');
+  const isApkAuthBridge = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('apk_auth') === '1';
+  }, []);
 
   // Mobile-identical persistent login session (admin | member | login)
   const initialSession = useMemo(() => loadSavedSession(), []);
@@ -343,8 +351,27 @@ export default function App() {
       if (user) setCloudError('');
     });
 
-    void consumeGoogleRedirectResult().then(({ user, error }) => {
+    const unsubCapacitorAuth = setupCapacitorGoogleAuthListener(
+      (user) => {
+        if (!active) return;
+        setCloudUser(user);
+        setCloudError('');
+        setCloudBusy(false);
+      },
+      (err) => {
+        if (!active) return;
+        setCloudBusy(false);
+        setCloudError(extractCloudErrorMessage(err, 'Google Sign-In failed in mobile app.'));
+      }
+    );
+
+    void consumeGoogleRedirectResult().then(({ user, apkDeepLinkUrl, error }) => {
       if (!active) return;
+      if (apkDeepLinkUrl && isApkAuthBridge) {
+        setApkBridgeReturnUrl(apkDeepLinkUrl);
+        window.location.href = apkDeepLinkUrl;
+        return;
+      }
       if (user) {
         setCloudUser(user);
         setCloudError('');
@@ -365,8 +392,9 @@ export default function App() {
     return () => {
       active = false;
       unsubAuth();
+      unsubCapacitorAuth();
     };
-  }, []);
+  }, [isApkAuthBridge]);
 
   useEffect(() => {
     if (!cloudUser) return;
@@ -416,19 +444,21 @@ export default function App() {
         const linkDoc = docs.find((d) => d.id === 'member_app_link');
         const payDoc = docs.find((d) => d.id === 'online_payment');
 
-        // Auto-register this live website URL into mobile's appConfig/member_app_link
-        // when missing or still pointing to the legacy github.io host
+        // Auto-register public live website URL into appConfig/member_app_link when empty
+        // or still pointing to a temporary dev host (never overwrite with ais-dev-)
         const liveUrl = getLiveWebsiteBaseUrl();
-        const isLiveWebHost =
+        const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+        const isPublicWebHost =
           typeof window !== 'undefined' &&
           window.location.protocol === 'https:' &&
-          window.location.hostname !== 'appassets.local';
+          hostname !== 'appassets.local' &&
+          !hostname.startsWith('ais-dev-');
         const remoteLinkUrl =
           linkDoc && typeof linkDoc.downloadUrl === 'string' ? linkDoc.downloadUrl.trim() : '';
         if (
-          isLiveWebHost &&
+          isPublicWebHost &&
           autoLinkedUidRef.current !== cloudUser.uid &&
-          (!remoteLinkUrl || remoteLinkUrl.includes('netaichandroroy-droid.github.io'))
+          (!remoteLinkUrl || remoteLinkUrl.includes('ais-dev-'))
         ) {
           autoLinkedUidRef.current = cloudUser.uid;
           void writeCloudMemberAppLink(cloudUser.uid, liveUrl).catch(() => {
@@ -799,7 +829,7 @@ export default function App() {
     setCloudError('');
     setCloudBusy(true);
     try {
-      const user = await signInWithGoogleCloud();
+      const user = await signInWithGoogleCloud(appState.memberAppDownloadUrl);
       if (user) {
         setCloudUser(user);
       }
@@ -1062,6 +1092,68 @@ export default function App() {
       appState.members.find((m) => (m.code || '').trim().toLowerCase() === clean) || null
     );
   }, [memberQueryCode, appState.members]);
+
+  if (isApkAuthBridge) {
+    return (
+      <div className="min-h-dvh bg-[#070E1A] text-[#F8FBFF] flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl border border-[#1E3352] bg-[#0E1B2E] p-6 space-y-5 shadow-2xl">
+          <div className="space-y-1 text-center">
+            <h1 className="text-lg font-bold text-[#F8FBFF]">Rafiqul Islam</h1>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#00D4FF]">
+              RANGPUR DEPOT · Mobile APK Google Sync
+            </p>
+            <p className="pt-2 text-xs text-[#9CB3D1]">
+              Sign in with Google below and you will be returned straight to the mobile app with live Cloud Sync connected.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={cloudBusy}
+            onClick={async () => {
+              setCloudError('');
+              setCloudBusy(true);
+              try {
+                const deepLink = await signInWithGoogleForApkBridge();
+                if (deepLink) {
+                  setApkBridgeReturnUrl(deepLink);
+                  window.location.href = deepLink;
+                }
+              } catch (err: unknown) {
+                const firebaseErr = err as { code?: string; message?: string };
+                if (firebaseErr?.code === 'auth/unauthorized-domain') {
+                  setCloudError(
+                    `Add "${window.location.hostname}" under Firebase Console -> Authentication -> Authorized domains to enable Google Sign-In.`
+                  );
+                } else {
+                  setCloudError(
+                    firebaseErr?.message || 'Google Sign-In failed. Please try again.'
+                  );
+                }
+              } finally {
+                setCloudBusy(false);
+              }
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#00D4FF] px-4 py-3 text-sm font-semibold text-[#061325] hover:bg-[#38E1FF] disabled:opacity-60 min-h-[46px] cursor-pointer"
+          >
+            <Cloud className="h-4 w-4" />
+            <span>{cloudBusy ? 'Connecting Google...' : 'Continue with Google'}</span>
+          </button>
+
+          {apkBridgeReturnUrl && (
+            <a
+              href={apkBridgeReturnUrl}
+              className="w-full inline-flex items-center justify-center rounded-xl border border-[#34F59B]/40 bg-[#34F59B]/10 px-4 py-2.5 text-xs font-semibold text-[#34F59B]"
+            >
+              Return to Mobile App
+            </a>
+          )}
+
+          {cloudError && <AuthorizedDomainAlert error={cloudError} />}
+        </div>
+      </div>
+    );
+  }
 
   if (appViewMode === 'login') {
     return (

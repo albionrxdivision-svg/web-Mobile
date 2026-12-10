@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
+import { getLiveWebsiteBaseUrl } from '../utils/depotCalculators';
+import { FIREBASE_PROJECT_ID } from '../services/cloudSync';
 
 interface AuthorizedDomainAlertProps {
   error: string;
   className?: string;
 }
 
-const FIREBASE_AUTH_SETTINGS_URL =
-  'https://console.firebase.google.com/project/gen-lang-client-0295774042/authentication/settings';
+const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
 
 export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
   error,
@@ -35,7 +36,9 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
 
   const hostsToAuthorize = Array.from(
     new Set([currentHost, companionHost, 'netaichandroroy-droid.github.io'].filter(Boolean))
-  );
+  ).filter((h) => h !== 'localhost' && h !== 'appassets.local');
+
+  const publicBrowserUrl = getLiveWebsiteBaseUrl();
 
   const handleCopyHost = (host: string) => {
     navigator.clipboard?.writeText(host).catch(() => {});
@@ -96,13 +99,13 @@ export const AuthorizedDomainAlert: React.FC<AuthorizedDomainAlertProps> = ({
       {!isUnauthorizedDomain && needsNewTab && typeof window !== 'undefined' && (
         <div className="border-t border-[#FB7185]/25 pt-2">
           <a
-            href={window.location.href}
+            href={publicBrowserUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 rounded-md bg-[#00D4FF] px-3 py-1.5 text-[11px] font-semibold text-[#061325] hover:bg-[#38E1FF]"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            <span>Open Website in New Browser Tab</span>
+            <span>Open Website in Chrome</span>
           </a>
         </div>
       )}

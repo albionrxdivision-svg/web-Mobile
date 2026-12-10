@@ -160,9 +160,22 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Compute public website URL for APK Google Sync
+        id: site_url
+        run: |
+          REPO_NAME="${{ github.event.repository.name }}"
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          REPO_LOWER=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+          if [ "$REPO_LOWER" = "${OWNER_LOWER}.github.io" ]; then
+            echo "url=https://${OWNER_LOWER}.github.io/" >> "$GITHUB_OUTPUT"
+          else
+            echo "url=https://${OWNER_LOWER}.github.io/${REPO_NAME}/" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build web bundle for Android
         env:
           VITE_BASE_PATH: /
+          VITE_PUBLIC_SITE_URL: ${{ steps.site_url.outputs.url }}
         run: npm run build
 
       - name: Generate & sync Capacitor Android project
@@ -170,6 +183,16 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            if (!xml.includes("rangpurdepot")) {
+              const deepLinkBlock = `\n            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="rangpurdepot" android:host="google-auth" />\n            </intent-filter>`;
+              xml = xml.replace("</activity>", `${deepLinkBlock}\n        </activity>`);
+              fs.writeFileSync(manifestPath, xml, "utf8");
+            }
+          '
           npx cap sync android
 
       - name: Build Android Debug APK

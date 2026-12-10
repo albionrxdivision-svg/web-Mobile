@@ -96,6 +96,16 @@ export function formatTaka(amount: number): string {
   })}`;
 }
 
+export function getPublicWebsiteBaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_PUBLIC_SITE_URL === 'string'
+      ? import.meta.env.VITE_PUBLIC_SITE_URL.trim()
+      : '';
+  return envUrl || WEBSITE_BASE_URL;
+}
+
 export function getLiveWebsiteBaseUrl(): string {
   if (
     typeof window !== 'undefined' &&
@@ -107,7 +117,7 @@ export function getLiveWebsiteBaseUrl(): string {
     const pathname = window.location.pathname || '/';
     return `${window.location.origin}${pathname}`;
   }
-  return WEBSITE_BASE_URL;
+  return getPublicWebsiteBaseUrl();
 }
 
 export function buildWebsiteMemberUrl(memberCode?: string): string {

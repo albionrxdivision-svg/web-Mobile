@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import {
   Auth,
@@ -6,16 +9,19 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
+import { getLiveWebsiteBaseUrl, getPublicWebsiteBaseUrl } from '../utils/depotCalculators';
 import {
   Firestore,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   initializeFirestore,
   onSnapshot,
   persistentLocalCache,
@@ -25,6 +31,7 @@ import {
   updateDoc,
   getFirestore,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AccountType,
   DepotAppState,
@@ -37,18 +44,8 @@ import {
   TxType,
 } from '../types/depot';
 
-// Shared Firebase Project & Firestore Database matching the Android app exactly
-const FIREBASE_CONFIG = {
-  apiKey: atob('QUl6YVN5QUt2X19maGFvTmdiMFJWZUYxOVk5MHRfcWFxNklwS3gw'),
-  authDomain: 'gen-lang-client-0295774042.firebaseapp.com',
-  projectId: 'gen-lang-client-0295774042',
-  storageBucket: 'gen-lang-client-0295774042.firebasestorage.app',
-  messagingSenderId: '634436296331',
-  appId: '1:634436296331:web:5f746335c0f3b1e577be8e',
-};
-
-export const FIRESTORE_DATABASE_ID =
-  'ai-studio-android-netai-92aa74e2-c10a-482b-81c2-418438246a54';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
 const COL_TRANSACTIONS = 'transactions';
 const COL_MEMBERS = 'members';
@@ -61,13 +58,50 @@ const ISO_DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const YEAR_MONTH_RE = /^[0-9]{4}-[0-9]{2}$/;
 const PBKDF2_RE = /^pbkdf2_sha256\$[0-9]+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/;
 
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
+let connectionTested = false;
+
+async function testConnection(db: Firestore): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
 
 function ensureFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(FIREBASE_CONFIG);
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
   }
   if (!cachedAuth) {
     cachedAuth = getAuth(cachedApp);
@@ -88,7 +122,42 @@ function ensureFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
       cachedDb = getFirestore(cachedApp, FIRESTORE_DATABASE_ID);
     }
   }
+  if (!connectionTested && typeof window !== 'undefined') {
+    connectionTested = true;
+    void testConnection(cachedDb);
+  }
   return { app: cachedApp, auth: cachedAuth, db: cachedDb };
+}
+
+function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const currentUser = cachedAuth?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+if (typeof window !== 'undefined') {
+  ensureFirebase();
 }
 
 export function sanitizeId(rawId: string): string {
@@ -134,12 +203,24 @@ function normalizeStatus(raw: unknown): TakaJomaStatus {
 
 export function extractCloudErrorMessage(err: unknown, fallback: string): string {
   if (!err) return fallback;
-  if (typeof err === 'string') return err;
-  if (typeof err === 'object' && 'message' in err) {
-    const msg = String((err as { message?: unknown }).message || '').trim();
-    if (msg) return msg;
+  const rawMessage =
+    typeof err === 'string'
+      ? err
+      : typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message || '').trim()
+        : '';
+  if (!rawMessage) return fallback;
+  if (rawMessage.startsWith('{') && rawMessage.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as Partial<FirestoreErrorInfo>;
+      if (parsed.error && typeof parsed.error === 'string') {
+        return parsed.error;
+      }
+    } catch {
+      // Fall through to raw message
+    }
   }
-  return fallback;
+  return rawMessage;
 }
 
 export function subscribeAuthUser(callback: (user: User | null) => void): () => void {
@@ -147,21 +228,101 @@ export function subscribeAuthUser(callback: (user: User | null) => void): () => 
   return onAuthStateChanged(auth, callback);
 }
 
+export function isNativeCapacitor(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
 export async function consumeGoogleRedirectResult(): Promise<{
   user: User | null;
+  apkDeepLinkUrl?: string;
   error?: unknown;
 }> {
   const { auth } = ensureFirebase();
   try {
     const res = await getRedirectResult(auth);
-    return { user: res?.user || null };
+    let apkDeepLinkUrl: string | undefined;
+    if (res) {
+      const cred = GoogleAuthProvider.credentialFromResult(res);
+      if (cred?.idToken || cred?.accessToken) {
+        const params = new URLSearchParams();
+        if (cred.idToken) params.set('idToken', cred.idToken);
+        if (cred.accessToken) params.set('accessToken', cred.accessToken);
+        apkDeepLinkUrl = `rangpurdepot://google-auth#${params.toString()}`;
+      }
+    }
+    return { user: res?.user || null, apkDeepLinkUrl };
   } catch (err: unknown) {
     return { user: null, error: err };
   }
 }
 
+export async function signInWithGoogleForApkBridge(): Promise<string> {
+  const { auth } = ensureFirebase();
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    const res = await signInWithPopup(auth, provider);
+    const cred = GoogleAuthProvider.credentialFromResult(res);
+    if (!cred?.idToken && !cred?.accessToken) {
+      throw new Error('Could not obtain Google OAuth token.');
+    }
+    const params = new URLSearchParams();
+    if (cred.idToken) params.set('idToken', cred.idToken);
+    if (cred.accessToken) params.set('accessToken', cred.accessToken);
+    return `rangpurdepot://google-auth#${params.toString()}`;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/popup-blocked') {
+      await signInWithRedirect(auth, provider);
+      return '';
+    }
+    throw err;
+  }
+}
+
+export function setupCapacitorGoogleAuthListener(
+  onUser: (user: User) => void,
+  onError: (err: unknown) => void
+): () => void {
+  if (!isNativeCapacitor()) return () => {};
+  let removed = false;
+  const listenerPromise = CapacitorApp.addListener('appUrlOpen', async ({ url }) => {
+    if (removed || !url || !url.startsWith('rangpurdepot://google-auth')) return;
+    try {
+      const fragment = url.includes('#') ? url.split('#')[1] : url.split('?')[1] || '';
+      const params = new URLSearchParams(fragment);
+      const idToken = params.get('idToken') || undefined;
+      const accessToken = params.get('accessToken') || undefined;
+      if (!idToken && !accessToken) {
+        throw new Error('Missing Google credentials in deep link response.');
+      }
+      const { auth } = ensureFirebase();
+      const credential = GoogleAuthProvider.credential(idToken, accessToken);
+      const res = await signInWithCredential(auth, credential);
+      await Browser.close().catch(() => {});
+      onUser(res.user);
+    } catch (err) {
+      await Browser.close().catch(() => {});
+      onError(err);
+    }
+  });
+
+  return () => {
+    removed = true;
+    void listenerPromise.then((handle) => handle.remove()).catch(() => {});
+  };
+}
+
 function isEmbeddedWebView(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isNativeCapacitor()) return false;
   if (window.location.hostname === 'appassets.local') return true;
   if (window.location.hostname === 'localhost' && !window.location.port) return true;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
@@ -176,7 +337,22 @@ function isInsideIframe(): boolean {
   }
 }
 
-export async function signInWithGoogleCloud(): Promise<User | null> {
+export async function signInWithGoogleCloud(overrideWebsiteUrl?: string): Promise<User | null> {
+  if (isNativeCapacitor()) {
+    const cleanOverride = (overrideWebsiteUrl || '').trim();
+    const isUsablePublicOverride =
+      Boolean(cleanOverride) &&
+      /^https:\/\//i.test(cleanOverride) &&
+      !cleanOverride.includes('localhost') &&
+      !cleanOverride.includes('appassets.local') &&
+      !cleanOverride.includes('ais-dev-');
+    const baseUrl = isUsablePublicOverride ? cleanOverride : getPublicWebsiteBaseUrl();
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    const bridgeUrl = `${baseUrl}${sep}apk_auth=1`;
+    await Browser.open({ url: bridgeUrl });
+    return null;
+  }
+
   if (isEmbeddedWebView()) {
     throw new Error(
       'Google Sign-In is blocked inside embedded Android WebView. Open the website in Chrome browser to connect live Google Cloud Sync, or use JSON Backup.'
@@ -309,6 +485,14 @@ export function attachDepotCloudListeners(
   const { db } = ensureFirebase();
   const cleanUid = sanitizeId(uid);
 
+  const reportSnapshotError = (err: unknown, path: string, fallback: string) => {
+    try {
+      handleFirestoreError(err, OperationType.LIST, path);
+    } catch (structuredErr) {
+      handlers.onError(extractCloudErrorMessage(structuredErr, fallback));
+    }
+  };
+
   const unsubTx = onSnapshot(
     collection(db, 'users', cleanUid, COL_TRANSACTIONS),
     (snap) => {
@@ -331,7 +515,12 @@ export function attachDepotCloudListeners(
       items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       handlers.onTransactions(items);
     },
-    (err) => handlers.onError(extractCloudErrorMessage(err, 'Cloud transactions sync error.'))
+    (err) =>
+      reportSnapshotError(
+        err,
+        `users/${cleanUid}/${COL_TRANSACTIONS}`,
+        'Cloud transactions sync error.'
+      )
   );
 
   const unsubMembers = onSnapshot(
@@ -367,7 +556,8 @@ export function attachDepotCloudListeners(
       });
       handlers.onMembers(items);
     },
-    (err) => handlers.onError(extractCloudErrorMessage(err, 'Cloud members sync error.'))
+    (err) =>
+      reportSnapshotError(err, `users/${cleanUid}/${COL_MEMBERS}`, 'Cloud members sync error.')
   );
 
   const unsubTakaJoma = onSnapshot(
@@ -400,7 +590,12 @@ export function attachDepotCloudListeners(
       });
       handlers.onTakaJoma(items);
     },
-    (err) => handlers.onError(extractCloudErrorMessage(err, 'Cloud deposits sync error.'))
+    (err) =>
+      reportSnapshotError(
+        err,
+        `users/${cleanUid}/${COL_TAKA_JOMA}`,
+        'Cloud deposits sync error.'
+      )
   );
 
   const unsubSales = onSnapshot(
@@ -425,7 +620,12 @@ export function attachDepotCloudListeners(
       });
       handlers.onMonthlySales(items);
     },
-    (err) => handlers.onError(extractCloudErrorMessage(err, 'Cloud sales sync error.'))
+    (err) =>
+      reportSnapshotError(
+        err,
+        `users/${cleanUid}/${COL_MONTHLY_SALES}`,
+        'Cloud sales sync error.'
+      )
   );
 
   const unsubConfig = onSnapshot(
@@ -437,7 +637,12 @@ export function attachDepotCloudListeners(
       });
       handlers.onAppConfig(docs);
     },
-    (err) => handlers.onError(extractCloudErrorMessage(err, 'Cloud config sync error.'))
+    (err) =>
+      reportSnapshotError(
+        err,
+        `users/${cleanUid}/${COL_APP_CONFIG}`,
+        'Cloud config sync error.'
+      )
   );
 
   return () => {
@@ -485,6 +690,7 @@ async function upsertCompliantDoc(
   const { db } = ensureFirebase();
   const cleanUid = sanitizeId(uid);
   const docId = sanitizeId(rawDocId);
+  const docPath = `users/${cleanUid}/${collectionName}/${docId}`;
   const docRef = doc(db, 'users', cleanUid, collectionName, docId);
   const createPayload: Record<string, unknown> = {
     userId: cleanUid,
@@ -492,7 +698,14 @@ async function upsertCompliantDoc(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  const existingSnap = await getDoc(docRef);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(docRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, docPath);
+  }
+
   if (existingSnap.exists()) {
     try {
       await updateDoc(docRef, {
@@ -509,14 +722,22 @@ async function upsertCompliantDoc(
           Object.keys(createPayload)
         )
       ) {
-        await deleteDoc(docRef);
-        await setDoc(docRef, createPayload);
+        try {
+          await deleteDoc(docRef);
+          await setDoc(docRef, createPayload);
+        } catch (repairErr) {
+          handleFirestoreError(repairErr, OperationType.WRITE, docPath);
+        }
       } else {
-        throw err;
+        handleFirestoreError(err, OperationType.UPDATE, docPath);
       }
     }
   } else {
-    await setDoc(docRef, createPayload);
+    try {
+      await setDoc(docRef, createPayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, docPath);
+    }
   }
 }
 
@@ -546,7 +767,14 @@ export async function writeCloudTransaction(
 
 export async function deleteCloudTransaction(uid: string, id: string): Promise<void> {
   const { db } = ensureFirebase();
-  await deleteDoc(doc(db, 'users', sanitizeId(uid), COL_TRANSACTIONS, sanitizeId(id)));
+  const cleanUid = sanitizeId(uid);
+  const docId = sanitizeId(id);
+  const docPath = `users/${cleanUid}/${COL_TRANSACTIONS}/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', cleanUid, COL_TRANSACTIONS, docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
 }
 
 export async function writeCloudMember(uid: string, member: Member): Promise<void> {
@@ -580,7 +808,14 @@ export async function writeCloudMember(uid: string, member: Member): Promise<voi
 
 export async function deleteCloudMember(uid: string, id: string): Promise<void> {
   const { db } = ensureFirebase();
-  await deleteDoc(doc(db, 'users', sanitizeId(uid), COL_MEMBERS, sanitizeId(id)));
+  const cleanUid = sanitizeId(uid);
+  const docId = sanitizeId(id);
+  const docPath = `users/${cleanUid}/${COL_MEMBERS}/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', cleanUid, COL_MEMBERS, docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
 }
 
 export async function writeCloudTakaJoma(
@@ -622,17 +857,31 @@ export async function updateCloudTakaJomaStatus(
   nextStatus: TakaJomaStatus
 ): Promise<void> {
   const { db } = ensureFirebase();
-  const docRef = doc(db, 'users', sanitizeId(uid), COL_TAKA_JOMA, sanitizeId(id));
-  await updateDoc(docRef, {
-    approvalStatus: normalizeStatus(nextStatus),
-    reviewedAtMs: Date.now(),
-    updatedAt: serverTimestamp(),
-  });
+  const cleanUid = sanitizeId(uid);
+  const docId = sanitizeId(id);
+  const docPath = `users/${cleanUid}/${COL_TAKA_JOMA}/${docId}`;
+  const docRef = doc(db, 'users', cleanUid, COL_TAKA_JOMA, docId);
+  try {
+    await updateDoc(docRef, {
+      approvalStatus: normalizeStatus(nextStatus),
+      reviewedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
 }
 
 export async function deleteCloudTakaJoma(uid: string, id: string): Promise<void> {
   const { db } = ensureFirebase();
-  await deleteDoc(doc(db, 'users', sanitizeId(uid), COL_TAKA_JOMA, sanitizeId(id)));
+  const cleanUid = sanitizeId(uid);
+  const docId = sanitizeId(id);
+  const docPath = `users/${cleanUid}/${COL_TAKA_JOMA}/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', cleanUid, COL_TAKA_JOMA, docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
 }
 
 export async function writeCloudMonthlySales(
@@ -658,7 +907,14 @@ export async function writeCloudMonthlySales(
 
 export async function deleteCloudMonthlySales(uid: string, id: string): Promise<void> {
   const { db } = ensureFirebase();
-  await deleteDoc(doc(db, 'users', sanitizeId(uid), COL_MONTHLY_SALES, sanitizeId(id)));
+  const cleanUid = sanitizeId(uid);
+  const docId = sanitizeId(id);
+  const docPath = `users/${cleanUid}/${COL_MONTHLY_SALES}/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', cleanUid, COL_MONTHLY_SALES, docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
 }
 
 export async function writeCloudOnlinePaymentConfig(

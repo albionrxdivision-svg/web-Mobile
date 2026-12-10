@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0295774042",
-  "appId": "1:634436296331:web:5f746335c0f3b1e577be8e",
-  "apiKey": "AIzaSyAKv__fhaoNgb0RVeF19Y90t_qaq6IpKx0",
-  "authDomain": "gen-lang-client-0295774042.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-android-netai-92aa74e2-c10a-482b-81c2-418438246a54",
-  "storageBucket": "gen-lang-client-0295774042.firebasestorage.app",
-  "messagingSenderId": "634436296331",
+  "projectId": "rangpur-depot",
+  "appId": "1:940516699992:web:5c48070674333df0d1ff2d",
+  "apiKey": "AIzaSyC0EMhFRS7wq9LEkZbjDWl15ZoWsAC9MI0",
+  "authDomain": "rangpur-depot.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-rafiqulislam-ae4eefd9-c7ea-4891-80db-66e8e6ab8c5d",
+  "storageBucket": "rangpur-depot.firebasestorage.app",
+  "messagingSenderId": "940516699992",
   "measurementId": "",
-  "oAuthClientId": "",
-  "recaptchaSiteKey": "6LeE6C0uAAAAAOdMbdnR9sAMnsd2-DH2qpM-Q-Tn"
+  "oAuthClientId": "940516699992-nplu07rfkutevbv4nq90oai9k88pgqtd.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }
