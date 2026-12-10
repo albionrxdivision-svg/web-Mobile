@@ -101,6 +101,7 @@ export function getLiveWebsiteBaseUrl(): string {
     typeof window !== 'undefined' &&
     window.location.hostname &&
     window.location.hostname !== 'appassets.local' &&
+    !(window.location.hostname === 'localhost' && !window.location.port) &&
     window.location.protocol.startsWith('http')
   ) {
     const pathname = window.location.pathname || '/';
